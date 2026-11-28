@@ -1,20 +1,10 @@
 # CS4480 Data-Intensive Computing | Traffic Image Classification
 
-This project classifies MIO-TCD images as vehicle or background. It uses 512,902 labeled images and 1,764 HOG features per image. The server study compares CPU 1, CPU 8, and Spark 8. The Windows study compares conventional CPU execution, Hadoop MapReduce, and Spark at 1, 2, 4, and 8 cores.
-
-## Check the report results
-
-To check the saved results from the course submission, copy its `reference` directory into the project directory. Install the dependencies from either requirements file, then run this command.
-
-~~~text
-python code/verify_reference.py
-~~~
-
-The check verifies the data splits, the Spark test scores, the server timings, and all 36 Windows timing records. The report timings depend on the host. New runs write their output to the chosen run directory.
+This project classifies MIO-TCD images as vehicle or background. It uses 512,902 labeled images and 1,764 HOG features per image. The final report compares conventional CPU execution, Hadoop MapReduce, and Apache Spark at 1, 2, 4, and 8 cores on one Windows laptop with an AMD Ryzen AI 9 365 CPU.
 
 ## Get the data
 
-Download the original classification archive and keep it as a single TAR file. The data script checks its SHA-256 and checks the labels against the public index. The supplied split manifest records the original image IDs, source classes, pixel fingerprints, and split assignments. The data script checks that identical decoded images stay in one split. Use the same JPEG decoder as the server study for exact pixel values. [MIO-TCD dataset and license](https://tcd.miovision.com/challenge/dataset.html) · [Classification archive](https://tcd.miovision.com/static/dataset/MIO-TCD-Classification.tar)
+Download the original classification archive and keep it as a single TAR file. The data script checks its SHA-256 and checks the labels against the public index. The supplied split manifest records the image IDs, source classes, pixel fingerprints, and split assignments. The data script checks that identical decoded images stay in one split. [MIO-TCD dataset and license](https://tcd.miovision.com/challenge/dataset.html) · [Classification archive](https://tcd.miovision.com/static/dataset/MIO-TCD-Classification.tar)
 
 | Split | Images |
 | --- | ---: |
@@ -22,31 +12,27 @@ Download the original classification archive and keep it as a single TAR file. T
 | Validation | 76,980 |
 | Test | 76,459 |
 
-## Rebuild the server study and figures
+## Reproduce model evaluation and figures (Sections 6.1 and 6.2)
 
-Use the server environment from the report setup. It used Linux, Python 3.11.5, Java 17, and Pillow with IJG JPEG 9e. Set JAVA_HOME to the JDK. The main Spark fit uses a 40 GiB driver heap. Use a run directory with room for the feature files and Spark work files.
+The saved Spark evaluation used Linux, Python 3.11.5, Java 17, and Pillow with IJG JPEG 9e. Use the same JPEG decoder for exact pixel values. Set JAVA_HOME to the JDK. The Spark fit uses a 40 GiB driver heap. Use a run directory with room for the feature files and Spark work files.
 
 ~~~bash
-conda create -n traffic-server python=3.11.5 pillow=9.4.0 jpeg=9e
-conda activate traffic-server
+conda create -n traffic-evaluation python=3.11.5 pillow=9.4.0 jpeg=9e
+conda activate traffic-evaluation
 python -m pip install -r requirements-server.txt
 
 archive=/absolute/path/to/MIO-TCD-Classification.tar
-run=run/server
+run=run/evaluation
 python code/course_data.py --root "$run" --archive "$archive"
 python code/prepare_parallel_cpu.py --root "$run"
 python code/spark_models.py --root "$run"
-python code/analyze.py --root "$run" --archive "$archive"
-python code/figures.py --root "$run"
-python code/benchmark_spark_hog.py --root "$run"
-python code/benchmark_spark_training.py --root "$run"
-python code/benchmark_cpu_control.py --root "$run"
-python code/export_spark_hog.py --root "$run"
+python code/analyze.py --root "$run"
+python code/figures.py --root "$run" --archive "$archive"
 ~~~
 
-The model script selects the Spark configurations on validation. The analysis scores the held-out test set and uses Spark logistic regression for the decision figures. Its vehicle threshold is greater than 0.50. The HOG export checks all 64 partitions against the full HOG timing runs. Use a fresh run directory for a new complete study.
+The model script selects the Spark models by validation macro F1. The analysis computes the held-out test scores for Table 3. It uses a vehicle score above 0.50 for the logistic regression decisions. The figures script writes Figures 1 to 6. The source montage includes pedestrians for illustration. The training and test sets use vehicles and background.
 
-## Rebuild Appendix B on Windows
+## Reproduce the CPU scaling experiment (Section 6.3)
 
 Use Python 3.12, Java 17, and the Windows requirements file. Set JAVA_HOME to the JDK. Set HADOOP_HOME to the directory with Hadoop 3.3.4 Windows tools, and put its bin directory on PATH. That directory supplies winutils.exe and hadoop.dll. PySpark supplies the Hadoop Java libraries.
 
@@ -63,20 +49,27 @@ $env:TMP = $scratch
 
 python code/course_data.py --root $run --archive $archive
 python code/prepare_parallel_cpu.py --root $run --windows-training
-python code/benchmark_parallel_cpu.py --root $run --output "$run/results/local" --scratch $scratch --cpu-ids 0 2 4 6 8 10 12 14 --resume
-python code/summarize_parallel_cpu.py "$run/results/local"
+$baseline = "$run/results/baseline"
+$profiles = "$run/results/profile-training"
+python code/benchmark_parallel_cpu.py --root $run --output $baseline --scratch $scratch --cpu-ids 0 2 4 6 8 10 12 14 --cores 1 2 4 8 --stages hog --resume
+python code/benchmark_parallel_cpu.py --root $run --output $baseline --scratch $scratch --cpu-ids 0 2 4 6 8 10 12 14 --cores 1 2 4 8 --methods conventional --stages logistic forest --resume
+foreach ($cores in (1, 2, 4, 8)) {
+    $cell = Join-Path $profiles ("cores-{0:00}" -f $cores)
+    python code/benchmark_parallel_cpu.py --root $run --output $cell --scratch $scratch --cpu-ids 0 2 4 6 8 10 12 14 --cores $cores --methods hadoop spark --stages logistic forest --repeats 1 --spark-memory 10g --profile-hadoop-training --spark-event-log "$cell/spark-events"
+}
 ~~~
 
-The summary writes the elapsed times, speedups, validation scores, and scaling plot. Each speedup uses the one-core time for the same method as its baseline.
+Table 4 uses the baseline runs for HOG and conventional training. It uses the runs with profiling for Hadoop and Spark training. Speedup is the one-core time divided by the eight-core time for the same workload and method. Each fit timer excludes input preparation and validation.
 
-## Rebuild the supplementary timing tables
+## Reproduce the 8-core timing breakdown (Section 7)
 
-The supplementary tables show how long one task was in progress and how long two or more tasks overlapped. Use the Windows setup above to record Hadoop counters and Spark events. Use a fresh output directory after you prepare the features.
+Table 5 uses the Hadoop counters and Spark events from eight-core training. The next command builds Tables 4 and 5 as Markdown and CSV. For the saved report runs, set the three eight-core arguments to the directories for their corresponding runs. The Spark directory must contain the fit record and one complete event log.
 
 ~~~powershell
-$profile = "$run/results/profiling"
-python code/benchmark_parallel_cpu.py --root $run --output $profile --scratch $scratch --cpu-ids 0 2 4 6 8 10 12 14 --cores 8 --methods hadoop spark --stages logistic forest --repeats 1 --spark-memory 10g --profile-hadoop-training --spark-event-log "$profile/spark-events"
-python code/summarize_model_overlap.py $profile $profile $profile --output "$profile/tables"
+$eight = "$profiles/cores-08"
+python code/summarize_report.py --baseline $baseline --profile-training $profiles --hadoop-logistic $eight --hadoop-forest $eight --spark-profile $eight --output "$run/results/report-tables"
 ~~~
 
-The summary writes the two training tables as Markdown and CSV. The timers can change the measured run time. Record new results with the profiling setup and the host used for that run.
+## Check the report results
+
+Run `python code/verify_reference.py` to check the split manifest. To check the saved report values, supply `--evaluation` with the directory that contains `spark_models.json` and `test_model_comparison.csv.gz`. Supply `--tables` with the directory that contains the CSV files for Tables 4 and 5. The timing check compares saved measurements with the report. New runs can produce different times.

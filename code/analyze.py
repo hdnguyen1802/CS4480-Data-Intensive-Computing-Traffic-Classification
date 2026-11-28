@@ -9,7 +9,6 @@ from sklearn.metrics import roc_auc_score
 
 from course_data import LABELS, TOTAL_IMAGES, save_json
 from model_tools import evaluate
-from gallery import select_gallery, export_sources
 
 
 MODEL_NAMES = {"spark_lr": "Spark logistic regression", "spark_rf": "Spark random forest"}
@@ -34,6 +33,8 @@ def select_model(root, meta):
         raise ValueError("Predictions do not cover the eligible images exactly once.")
     valid = frame[frame.split=="validation"]
     test = frame[frame.split=="test"]
+    if not test[primary+"_veh"].gt(.5).eq(test[primary].eq(1)).all():
+        raise ValueError("The 0.5 threshold does not match the exported logistic decisions.")
     metrics = {}
     for k in MODEL_NAMES:
         sc = frame[k+"_veh"].to_numpy()
@@ -68,18 +69,7 @@ def measure_cues(train,test,results):
     return rows
 
 
-def error_tables(test, results):
-    threshold_rows=[]
-    y=test.label.to_numpy()
-    scores=test.vehicle_score.to_numpy()
-    for t in np.arange(1,10)/10:
-        pred = scores > t
-        miss=int(((y==1)&~pred).sum()); false=int(((y==0)&pred).sum())
-        threshold_rows.append(dict(threshold=float(t),missed_vehicle=miss,false_vehicle=false,
-                                   vehicle_miss_rate=miss/int((y==1).sum()),background_false_rate=false/int((y==0).sum())))
-        if t==.5 and not np.array_equal(pred,test.prediction):
-            raise ValueError("The threshold figure does not match the exported decisions at 0.5.")
-    pd.DataFrame(threshold_rows).to_csv(results/"thresholds.csv",index=False)
+def vehicle_errors(test, results):
     vehicles=test[test.label==1]
     types=[]
     for name,g in vehicles.groupby("original_class"):
@@ -87,7 +77,7 @@ def error_tables(test, results):
         types.append(dict(source_type=name,images=len(g),missed=missed,error_rate=missed/len(g)))
     types.sort(key=lambda x:x["error_rate"],reverse=True)
     pd.DataFrame(types).to_csv(results/"vehicle_types.csv",index=False)
-    return threshold_rows,types
+    return types
 
 
 def measure_edges(pixels, meta, results):
@@ -125,7 +115,7 @@ def measure_edges(pixels, meta, results):
     return {label: float(maps[i, 2:6, 2:6].sum() * 100) for i, label in enumerate(LABELS)}
 
 
-def analyze(root, archive):
+def analyze(root):
     work, results = root / "work", root / "results"
     meta = pd.read_parquet(work / "metadata.parquet").sort_values("row")
     pixels = np.load(work / "pixels.npy", mmap_mode="r")
@@ -136,9 +126,7 @@ def analyze(root, archive):
     model["center_percent"] = center_percent
     model["split_counts"] = frame.split.value_counts().to_dict()
     model["single_cues"] = measure_cues(train, test, results)
-    model["examples"] = select_gallery(frame)
-    export_sources(root, archive, model["examples"], meta)
-    model["thresholds"], model["types"] = error_tables(test, results)
+    model["types"] = vehicle_errors(test, results)
     table = meta.drop(columns=["offset", "bytes"])
     table.to_parquet(results / "image_measurements.parquet", index=False, compression="zstd")
     save_json(results / "analysis.json", model)
@@ -148,6 +136,5 @@ def analyze(root, archive):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--archive", type=Path, required=True)
     args = parser.parse_args()
-    analyze(args.root.resolve(), args.archive.resolve())
+    analyze(args.root.resolve())
