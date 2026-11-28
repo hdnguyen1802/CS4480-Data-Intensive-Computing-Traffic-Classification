@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+/run/
+/work/
+/results/
+/logs/
+/reference/
+/data/*.tar
+/data/*.partial
